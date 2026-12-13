@@ -1491,6 +1491,34 @@ def resolve_city(value):
     return original
 
 
+def get_group_shipment_city_aliases():
+    city_map = {}
+
+    with db() as conn:
+        cities = conn.execute(
+            "SELECT name FROM cities WHERE is_active = 1"
+        ).fetchall()
+
+        aliases = conn.execute(
+            "SELECT city_name, alias FROM city_aliases"
+        ).fetchall()
+
+    for row in cities:
+        name = row["name"]
+        if name:
+            city_map[name] = name
+
+    for row in aliases:
+        alias = row["alias"]
+        city_name = row["city_name"]
+
+        if alias and city_name:
+            city_map[alias] = city_name
+
+    return city_map
+
+
+
 def add_city(
     city_name,
     actor_phone=""
