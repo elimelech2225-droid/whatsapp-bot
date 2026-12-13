@@ -8,7 +8,7 @@ def normalize_phone(phone):
 
     if digits.startswith("00"):
         digits = digits[2:]
-    if digits.startswith("0"):
+    elif digits.startswith("0"):
         digits = "972" + digits[1:]
 
     if re.fullmatch(r"9725\d{8}", digits):
@@ -20,22 +20,71 @@ def normalize_phone(phone):
 def extract_price(text):
     patterns = [
         r"(?:מחיר|תשלום|שכר)\s*[:\-]?\s*(\d{2,5})",
-        r"(\d{2,5})\s*(?:₪|שקל|שח|ש״ח)",
+        r"(?<!\d)(\d{2,5})\s*(?:₪|שח|ש״ח|ש\"ח|שקל)",
+        r"(?<!\d)(\d{2,4})(?!\d)",
     ]
 
+    clean = re.sub(r"0(?:5\d[- ]?){0}", "", text)
+
+    # מסירים מספרי טלפון כדי שלא יזוהו כמחיר
+    clean = re.sub(r"0(?:5\d)[\d\s-]{7,12}", " ", clean)
+    clean = re.sub(r"9725\d{8}", " ", clean)
+
     for pattern in patterns:
-        match = re.search(pattern, text, re.IGNORECASE)
-        if match:
-            return int(match.group(1))
+        for match in re.finditer(pattern, clean):
+            amount = int(match.group(1))
+            if 30 <= amount <= 10000:
+                return amount
 
     return None
 
 
-def parse_group_shipment(text, sender_phone, cities):
-    text = str(text or "").strip()
-    sender_phone = normalize_phone(sender_phone)
+def find_cities(text, city_aliases):
+    """
+    city_aliases:
+    מילון שבו המפתח הוא שם או קיצור,
+    והערך הוא שם העיר הרשמי.
+    """
+    matches = []
+    occupied = []
 
-    if not text or not sender_phone:
+    entries = sorted(
+        city_aliases.items(),
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+
+    for alias, city in entries:
+        if not alias or not city:
+            continue
+
+        pattern = rf"(?<!\w){re.escape(alias)}(?!\w)"
+
+        for match in re.finditer(
+            pattern, text, re.IGNORECASE
+        ):
+            start, end = match.span()
+
+            if any(
+                start < b and end > a
+                for a, b in occupied
+            ):
+                continue
+
+            occupied.append((start, end))
+            matches.append((start, city))
+
+    return sorted(matches)
+
+
+def parse_group_shipment(
+    text,
+    sender_phone,
+    city_aliases
+):
+    text = str(text or "").strip()
+
+    if not text:
         return None
 
     price = extract_price(text)
@@ -43,45 +92,54 @@ def parse_group_shipment(text, sender_phone, cities):
     if price is None:
         return None
 
-    found_cities = []
+    matches = find_cities(text, city_aliases)
 
-    for city in sorted(cities, key=len, reverse=True):
-        match = re.search(
-            rf"(?<!\w){re.escape(city)}(?!\w)",
+    unique_cities = []
+    for _, city in matches:
+        if city not in unique_cities:
+            unique_cities.append(city)
+
+    # אם המסלול אינו ברור, לא שולחים התראה
+    if len(unique_cities) != 2:
+        return None
+
+    origin, destination = unique_cities
+
+    # מספר המפרסם מגיע ממקור ההודעה;
+    # אם אינו זמין, מנסים מספר שמופיע בטקסט.
+    publisher_phone = normalize_phone(sender_phone)
+
+    if not publisher_phone:
+        phones = re.findall(
+            r"(?:\+?972|0)5\d[\d\s-]{7,12}",
             text
         )
-        if match:
-            found_cities.append((match.start(), city))
+        for phone in phones:
+            publisher_phone = normalize_phone(phone)
+            if publisher_phone:
+                break
 
-    found_cities.sort()
+    contact_link = ""
 
-    if len(found_cities) < 2:
-        return None
+    if publisher_phone:
+        message = (
+            "שלום, אני שליח פנוי. "
+            f"ראיתי את המשלוח מ{origin} "
+            f"ל{destination} במחיר {price} ₪. "
+            "האם הוא עדיין רלוונטי?"
+        )
 
-    origin = found_cities[0][1]
-    destination = next(
-        (city for _, city in found_cities if city != origin),
-        None
-    )
-
-    if not destination:
-        return None
-
-    message = (
-        f"שלום, אני שליח פנוי ב{origin}. "
-        f"ראיתי שפרסמת משלוח מ{origin} "
-        f"ל{destination} במחיר {price} ₪. "
-        "האם המשלוח עדיין רלוונטי?"
-    )
+        contact_link = (
+            f"https://wa.me/{publisher_phone}"
+            f"?text={quote(message)}"
+        )
 
     return {
         "origin_city": origin,
         "destination_city": destination,
         "price": price,
-        "publisher_phone": sender_phone,
+        "publisher_phone": publisher_phone,
         "original_text": text,
-        "contact_link": (
-            f"https://wa.me/{sender_phone}"
-            f"?text={quote(message)}"
-        ),
+        "contact_link": contact_link,
     }
+
