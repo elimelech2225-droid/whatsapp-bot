@@ -1518,6 +1518,17 @@ def get_group_shipment_city_aliases():
     return city_map
 
 
+def identify_group_shipment(text, sender_phone):
+    city_aliases = get_group_shipment_city_aliases()
+
+    return parse_group_shipment(
+        text,
+        sender_phone,
+        city_aliases
+    )
+
+
+
 
 def add_city(
     city_name,
